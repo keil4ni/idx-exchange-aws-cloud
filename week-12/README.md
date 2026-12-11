@@ -28,15 +28,17 @@ For the project, the following services will be consolidated:
 
 However, we will also make adjustments to some of the above services to address efficiency and security concerns, as well as adjustments to the services mentioned in [Week 11's well architected review](..\week-11\well-architected-review.md):
 
-| Service | Replaced with... | Why? | Pillar alignment |
-| ------- | ---------------- | ---- | ---------------- |
-| Local Terraform state | S3 backend with state locking | States are shared and recoverable if laptop is lost | Operational Excellence |
-| Week 10 deploy role | Custom least-privilege policy defined in Terraform | Allow role to only push to 1 ECR repo and update 1 service | Security |
-| Week 3 EC2/Week 6 ASG | ECS Fargate: runs 2+ tasks across 2 AZs | Serverless and reduces task downtime | Reliability |
-| Week 4 hand-typed RDS password | Terraform-defined RDS with password in Secrets Manager, pulled at runtime | Avoid keeping credentials in code, variables, or task definition | Security |
-| Week 4 RDS without backup testing | Automated backups with snapshot and restore drill | Proves data recovery | Reliability |
-| ``load_properties()`` reads sample CSV | ``load_properties()`` queries RDS data | Pulls real data | Performance efficiency |
-| Old ECR images are kept | ECR lifecycle rule that keeps most recent image | Less storage and waste | Sustainability |
+| Change # | Service | Replaced with... | Why? | Pillar alignment |
+| -------- | ------- | ---------------- | ---- | ---------------- |
+| 1 | Local Terraform state | S3 backend with state locking | States are shared and recoverable if laptop is lost | Operational Excellence |
+| 2 | Week 10 deploy role | Custom least-privilege policy defined in Terraform | Allow role to only push to 1 ECR repo and update 1 service | Security |
+| 3 | Week 3 EC2/Week 6 ASG | ECS Fargate: runs 2+ tasks across 2 AZs | Serverless and reduces task downtime | Reliability |
+| 4 | Week 4 hand-typed RDS password | Terraform-defined RDS with password in Secrets Manager, pulled at runtime | Avoid keeping credentials in code, variables, or task definition | Security |
+| 5 | Week 4 RDS without backup testing | Automated backups with snapshot and restore drill | Proves data recovery | Reliability |
+| 6 | ``load_properties()`` reads sample CSV | ``load_properties()`` queries RDS data | Pulls real data | Performance efficiency |
+| 7 | Old ECR images are kept | ECR lifecycle rule that keeps most recent image | Less storage and waste | Sustainability |
+
+To address the cost-optimization gap, ``terraform destroy`` will always be manually run when the program is not being used to avoid idle costs coming from the NAT Gateway, ALB, and RDS.
 
 ## Final-state Diagram
 
