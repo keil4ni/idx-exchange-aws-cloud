@@ -3,7 +3,7 @@ provider "aws" {
   region = "us-east-1"
 }
 
-# move tfstate to S3 for state locking
+# change 1: move tfstate to S3 for state locking
 backend "s3" {
   bucket = "idx-capstone-tfstate-keilani"
   key    = "week-12/terraform.tfstate"
@@ -42,24 +42,154 @@ resource "aws_ecr_lifecycle_policy" "property_api" {
             rulePriority = 1
             description  = "Only keep 3 most recent images"
             selection    = {
-            tagStatus     = "any"
-            countType     = "imageCountMoreThan"
-            countUnit     = "days"
-            countNumber   = 3
+              tagStatus     = "any"
+              countType     = "imageCountMoreThan"
+              countUnit     = "days"
+              countNumber   = 3
             }
             action       = {
-            type = "expire"
+              type = "expire"
             }
         }
         ]
     })
     }
 
+# change 2: custom least-privilege IAM role to push to only 1 repo and update 1 svc
+resource "aws_security_group" "alb" {
+  name        = "property-alb-sg"
+  description = "Allow HTTP traffic to ALB"
+  vpc_id      = module.vpc.vpc_id
 
+  ingress {
+    description = "Allow HTTP traffic from anywhere"
+    from_port   = 80
+    to_port     = 80
+    protocol    = "tcp"
+    cidr_blocks = ["0.0.0.0/0"]
+  }
+
+  egress {
+    description = "Allow outbound traffic"
+    from_port   = 0
+    to_port     = 0
+    protocol    = "-1"
+    cidr_blocks = ["0.0.0.0/0"]
+  }
+}
+
+resource "aws_security_group" "ecs_tasks" {
+  name        = "property-api-sg"
+  description = "Allow ECS task traffic from ALB only"
+  vpc_id      = module.vpc.vpc_id
+
+  ingress {
+    description = "Allow HTTP API traffic"
+    from_port   = 8080
+    to_port     = 8080
+    protocol    = "tcp"
+    security_groups = [aws_security_group.alb.id] # allow traffic from ALB only
+  }
+
+  egress {
+    description = "Allow outbound traffic"
+    from_port   = 0
+    to_port     = 0
+    protocol    = "-1"
+    cidr_blocks = ["0.0.0.0/0"]
+  }
+}
+
+resource "aws_security_group" "rds" {
+  name        = "property-rds-sg"
+  description = "Allow RDS traffic from ECS tasks only"
+  vpc_id      = module.vpc.vpc_id
+
+  ingress {
+    description = "Allow MySQL traffic from ECS tasks only"
+    from_port   = 3306
+    to_port     = 3306
+    protocol    = "tcp"
+    security_groups = [aws_security_group.ecs_tasks.id] # allow traffic from ECS tasks only
+  }
+}
+
+# change 3: create alb's in public subnets and point to ECS tasks in private subnets
+resource "aws_lb" "property_api" {
+  name               = "property-api-alb"
+  load_balancer_type = "application"
+  security_groups    = [aws_security_group.alb.id]
+  subnets            = module.vpc.public_subnets
+}
+
+resource "aws_lb_target_group" "property_api" {
+  name     = "property-api-tg"
+  port     = 8080
+  protocol = "HTTP"
+  vpc_id   = module.vpc.vpc_id
+  target_type = "ip" # needed for ecs tasks
+
+  health_check {
+    path                = "/health"
+    matchers            = ["200"]
+    interval            = 30
+    healthy_threshold   = 2
+    unhealthy_threshold = 3
+  }
+}
+
+resource "aws_lb_listener" "http" {
+  load_balancer_arn = aws_lb.property_api.arn
+  port              = 80
+  protocol          = "HTTP"
+
+  default_action {
+    type             = "forward"
+    target_group_arn = aws_lb_target_group.property_api.arn
+  }
+}
+
+# change 4: single-AZ RDS in priv subnet and move RDS password to secrets manager
+resource "aws_db_subnet_group" "main" {
+  name       = "property-api-db-subnets"
+  subnet_ids = module.vpc.private_subnets
+}
+
+resource "aws_db_instance" "main" {
+  identifier              = "property-api-db"
+  allocated_storage       = 20
+  engine                  = "mysql"
+  engine_version          = "8.0"
+  instance_class          = "db.t3.micro"
+  storage_encrypted       = true
+
+  db_name                 = "propertydb"
+  username                = "admin"
+
+  # creates master password and secrets manager so it's not stored in any tf state files
+  manage_master_user_password = true
+
+  db_subnet_group_name    = aws_db_subnet_group.main.name
+  vpc_security_group_ids  = [aws_security_group.rds.id]
+  publicly_accessible     = false
+  multi_az                = false
+
+  # automated backups (PITR)
+  backup_retention_period = 7
+
+  skip_final_snapshot     = false
+  deletion_protection     = false
+}
 
 # ecs cluster & task definition
 resource "aws_ecs_cluster" "training" {
   name = "training-cluster"
+}
+
+# create cloudwatch log group for ecs tasks
+resource "aws_cloudwatch_log_group" "property-api" {
+  name              = "/ecs/property-api"
+  retention_in_days = 7
 }
 
 resource "aws_iam_role" "ecs_execution" {
@@ -83,6 +213,25 @@ resource "aws_iam_role_policy_attachment" "ecs_execution" {
   policy_arn = "arn:aws:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy"
 }
 
+# retrieve database password when starting ecs task
+resource "aws_iam_role_policy" "ecs_execution_secrets" {
+  name = "read-db-secret"
+  role = aws_iam_role.ecs_execution.id
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Effect = "Allow"
+        Action = [
+          "secretsmanager:GetSecretValue"
+        ]
+        Resource = "aws_db_instance.main.master_user_secret[0].secret_arn"
+      }
+    ]
+  })
+}
+
 resource "aws_ecs_task_definition" "property_api" {
   family                   = "property-api"
   requires_compatibilities = ["FARGATE"]
@@ -94,13 +243,46 @@ resource "aws_ecs_task_definition" "property_api" {
 
   container_definitions = jsonencode([{
     name      = "property-api"
-    image     = "911008223395.dkr.ecr.us-east-1.amazonaws.com/property-api:latest"
+    image     = "${aws_ecr_repository.property_api.repository_url}:latest"
     essential = true
 
     portMappings = [{
       containerPort = 8080
       hostPort      = 8080
     }]
+
+    environment = [
+      {
+        name  = "DB_HOST"
+        value = aws_db_instance.main.address
+      },
+      {
+        name  = "DB_NAME"
+        value = aws_db_instance.main.db_name
+      },
+      {
+        name  = "DB_USER"
+        value = aws_db_instance.main.username
+      }
+    ]
+
+    # secret is pulled from secrets manager since it's not stored in task definition
+    secrets = [
+      {
+        name      = "DB_PASSWORD"
+        valueFrom = "${aws_db_instance.main.master_user_secret[0].secret_arn}:password::"
+      }
+    ]
+
+    logConfiguration = {
+      logDriver = "awslogs"
+      options = {
+        awslogs-group         = aws_cloudwatch_log_group.property-api.name
+        awslogs-region        = "us-east-1"
+        awslogs-stream-prefix = "ecs"
+      }
+    }
+
   }])
 }
 
@@ -132,12 +314,21 @@ resource "aws_ecs_service" "property_api" {
   name            = "property-api-service"
   cluster         = aws_ecs_cluster.training.id
   task_definition = aws_ecs_task_definition.property_api.arn
-  desired_count   = 1
+  desired_count   = 2 # change 5: increase desired count to 2 for high availability
   launch_type     = "FARGATE"
 
   network_configuration {
-    subnets          = module.vpc.public_subnets
+    subnets          = module.vpc.private_subnets # change 6: move ecs tasks to private subnets
     security_groups  = [aws_security_group.ecs_tasks.id] # add security groups
-    assign_public_ip = true
+    assign_public_ip = false # uses nat gateway for internet access
     }
+
+  load_balancer {
+    target_group_arn = aws_lb_target_group.property_api.arn
+    container_name   = "property-api"
+    container_port   = 8080
+  }
+
+  depends_on = [aws_lb_listener.http]
 }
+
