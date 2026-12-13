@@ -3,12 +3,14 @@ provider "aws" {
   region = "us-east-1"
 }
 
-# change 1: move tfstate to S3 for state locking
-backend "s3" {
-  bucket = "idx-capstone-tfstate-keilani"
-  key    = "week-12/terraform.tfstate"
-  region = "us-east-1"
-  use_lockfile = true
+terraform {
+  # change 1: move tfstate to S3 for state locking
+  backend "s3" {
+    bucket = "idx-capstone-tfstate-keilani"
+    key    = "week-12/terraform.tfstate"
+    region = "us-east-1"
+    use_lockfile = true
+  }
 }
 
 # network: wk8-9 VPC
@@ -78,6 +80,7 @@ resource "aws_security_group" "alb" {
   }
 }
 
+# add security group to allow traffic from ALb to ECS task
 resource "aws_security_group" "ecs_tasks" {
   name        = "property-api-sg"
   description = "Allow ECS task traffic from ALB only"
@@ -286,30 +289,6 @@ resource "aws_ecs_task_definition" "property_api" {
   }])
 }
 
-# add security group to allow traffic to the ECS task
-resource "aws_security_group" "ecs_tasks" {
-  name        = "property-api-sg"
-  description = "Allow ECS task traffic"
-  vpc_id      = module.vpc.vpc_id
-
-  ingress {
-    description = "Allow HTTP API traffic"
-    from_port   = 8080
-    to_port     = 8080
-    protocol    = "tcp"
-    cidr_blocks = ["0.0.0.0/0"]
-  }
-
-  egress {
-    description = "Allow outbound traffic"
-    from_port   = 0
-    to_port     = 0
-    protocol    = "-1"
-    cidr_blocks = ["0.0.0.0/0"]
-  }
-}
-
-
 resource "aws_ecs_service" "property_api" {
   name            = "property-api-service"
   cluster         = aws_ecs_cluster.training.id
@@ -332,3 +311,69 @@ resource "aws_ecs_service" "property_api" {
   depends_on = [aws_lb_listener.http]
 }
 
+# ci/cd pipeline
+data "aws_caller_identity" "current" {}
+
+data "aws_iam_openid_connect_provider" "github" {
+  url = "https://token.actions.githubusercontent.com"
+}
+
+resource "aws_iam_role" "github_deploy" {
+  name = "github-deploy-role"
+
+  assume_role_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect = "Allow"
+      Principal = {
+        Federated = data.aws_iam_openid_connect_provider.github.arn
+      }
+      Action = "sts:AssumeRoleWithWebIdentity"
+      Condition = {
+        StringEquals = {
+          "token.actions.githubusercontent.com:sub" = "repo:keil4ni@97659645/idx-exchange-aws-cloud@1376752692:ref:refs/heads/main"
+        }
+      }
+    }]
+  })
+}
+
+resource "aws_iam_role_policy" "github_deploy" {
+  name = "push-to-ecr-and-update-service"
+  role = aws_iam_role.github_deploy.id
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid      = "ECRLogin"
+        Effect   = "Allow"
+        Action   = [
+          "ecr:GetAuthorizationToken"
+        ]
+        Resource = "*"
+      },
+      {
+        Sid      = "ECRPush_OneRepo"
+        Effect   = "Allow"
+        Action   = [
+          "ecr:BatchCheckLayerAvailability",
+          "ecr:CompleteLayerUpload",
+          "ecr:GetDownloadUrlForLayer",
+          "ecr:InitiateLayerUpload",
+          "ecr:PutImage",
+          "ecr:UploadLayerPart"
+        ]
+        Resource = data.aws_ecr_repository.property_api.arn
+      },
+      {
+        Sid      = "UpdateECSService"
+        Effect   = "Allow"
+        Action   = [
+          "ecs:UpdateService"
+        ]
+        Resource = "arn:aws:ecs:us-east-1:${data.aws_caller_identity.current.account_id}:service/${aws_ecs_cluster.training.name}/${aws_ecs_service.property_api.name}"
+      }
+    ]
+  })
+}
