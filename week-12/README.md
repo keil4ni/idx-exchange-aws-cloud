@@ -1,47 +1,7 @@
-# AWS Architecture Report
+# PropertyLite on AWS
+PropertyLite is a small Flask API that serves property listings. This repo deploys it as a production-style system on AWS, and the entire environment is defined in Terraform where a push to ``main`` turns code into production.
 
-## Week 1-11 Services
-
-| Week # | Services built |
-| ------ | -------------- |
-| 1      | IAM MFA <br> Budget alert |
-| 2      | Least-privilege S3 policy <br> IAM access analyzer |
-| 3      | EC2 instance, EBS snapshot |
-| 4      | S3 bucket with lifecycle policy <br> RDS MySQL instance <br> DynamoDB table |
-| 5      | Custom VPC <br> Bastion host pattern |
-| 6      | ASG (Auto-scaling groups) <br> ALB (Application load balancer)|
-| 7      | API Gateway → Lambda → DynamoDB <br> SQS with dead-letter queue |
-| 8      | VPC via Terraform |
-| 9      | ECS Fargate via Terraform |
-| 10     | GitHub Actions → AWS via OIDC |
-| 11     | CloudWatch dashboard and alarms |
-
-### Services to consolidate/replace
-
-For the project, the following services will be consolidated:
-
-- Week 8 Terraform VPC
-- Week 6 ALB retargeted to Week 9's ECS Fargate
-- Week 4 RDS MySQL table
-- Week 10 CI/CD pipeline
-- Week 11 CloudWatch dashboard & alarm
-
-However, we will also make adjustments to some of the above services to address efficiency and security concerns, as well as adjustments to the services mentioned in [Week 11's well architected review](..\week-11\well-architected-review.md):
-
-| Change # | Service | Replaced with... | Why? | Pillar alignment |
-| -------- | ------- | ---------------- | ---- | ---------------- |
-| 1 | Local Terraform state | S3 backend with state locking | States are shared and recoverable if laptop is lost | Operational Excellence |
-| 2 | Week 10 deploy role | Custom least-privilege policy defined in Terraform | Allow role to only push to 1 ECR repo and update 1 service | Security |
-| 3 | Week 3 EC2/Week 6 ASG | ECS Fargate: runs 2+ tasks across 2 AZs | Serverless and reduces task downtime | Reliability |
-| 4 | Week 4 hand-typed RDS password | Terraform-defined RDS with password in Secrets Manager, pulled at runtime | Avoid keeping credentials in code, variables, or task definition | Security |
-| 5 | Week 4 RDS without backup testing | Automated backups with snapshot and restore drill | Proves data recovery | Reliability |
-| 6 | ``load_properties()`` reads sample CSV | ``load_properties()`` queries RDS data | Pulls real data | Performance efficiency |
-| 7 | Old ECR images are kept | ECR lifecycle rule that keeps most recent image | Less storage and waste | Sustainability |
-
-To address the cost-optimization gap, ``terraform destroy`` will always be manually run when the program is not being used to avoid idle costs coming from the NAT Gateway, ALB, and RDS.
-
-## Final-state Diagram
-
+- Architecture diagram
 ```mermaid
 flowchart TB
     dev["Developer"] -->|"git push to main"| gha["GitHub Actions"]
@@ -78,3 +38,191 @@ flowchart TB
 
     tf["Terraform<br/>S3 backend with locking"] -.->|"defines everything"| vpc
 ```
+- Walkthrough video: (WIP)
+- Depth items chosen from handbook: secrets management (73) and backup and restore drill (74)
+
+## What gets deployed
+
+| Layer | Resources |
+| ----- | --------- |
+| Network | VPC `10.1.0.0/16`, 2 public and 2 private subnets across 2 AZs, internet gateway, 1 NAT Gateway |
+| Compute | ECS Fargate cluster and service (2 tasks, private subnets, no public IPs) behind an internet-facing Application Load Balancer (ALB) |
+| Data | RDS MySQL 8.0 (single-AZ, private, encrypted) with the master password managed in Secrets Manager |
+| Delivery | GitHub Actions workflow that assumes a least-privilege IAM role through OIDC (no stored AWS keys), pushes to ECR, and redeploys ECS |
+| Observability | CloudWatch dashboard, CPU alarm, SNS topic with an email subscription, 7-day log group |
+| Housekeeping | ECR lifecycle rule (keeps the newest 3 images), S3 remote state with locking |
+
+Traffic path: internet → ALB (port 80, public subnets) → ECS tasks (port 8080, private subnets) → RDS (port 3306, private subnets). Each security group only accepts traffic from the one before it.
+
+## Prerequisites
+
+- An AWS account and the AWS CLI configured (`aws sts get-caller-identity` works)
+- Terraform 1.10 or newer (`terraform -version`)
+- Git, and a GitHub repo with Actions enabled
+- Docker (only needed for the fallback manual image push)
+- PowerShell (the commands below use PowerShell syntax)
+- `rets_property` SQL table, kept on your laptop and **never committed**. Never import the raw export since it contains confidential data
+
+## Repository layout
+
+```
+.github/workflows/deploy.yml   CI/CD pipeline (must be at the repo root)
+propertylite/                  app.py, Dockerfile, requirements.txt
+week-12/
+  main.tf                      network, ALB, ECS, RDS, IAM, ECR, SNS, CW dashboard, alarm
+  verify.ps1                   health checks for every service
+  README.md                    this file
+```
+
+## One-time setup (never torn down)
+
+1. **State bucket.** Terraform cannot create the bucket that stores its own state, so create it once:
+   ```powershell
+   aws s3api create-bucket --bucket idx-capstone-tfstate-<your-name> --region us-east-1
+   aws s3api put-bucket-versioning --bucket idx-capstone-tfstate-<your-name> --versioning-configuration Status=Enabled
+   aws s3api put-public-access-block --bucket idx-capstone-tfstate-<your-name> --public-access-block-configuration BlockPublicAcls=true,IgnorePublicAcls=true,BlockPublicPolicy=true,RestrictPublicBuckets=true
+   ```
+2. **GitHub OIDC provider.** Add `https://token.actions.githubusercontent.com` (audience `sts.amazonaws.com`) under IAM → Identity providers. Only one is allowed per account, so Terraform reads it instead of creating it.
+3. **Budget alert.** Create a zero-spend or monthly budget through the AWS console.
+    - “Budgets” → Billing and Cost Management → Budgets → Create budget → "Zero spend budget"
+4. **Alert email.** Terraform reads the address from an environment variable:
+   ```powershell
+   $env:TF_VAR_alert_email = "you@example.com"
+   ```
+
+## Deploy
+
+### 1. Create the infrastructure (about 10 to 15 minutes)
+
+```powershell
+cd week-12
+terraform init
+terraform plan
+terraform apply
+```
+
+Read the plan before typing `yes`. It is expected that ECS tasks cannot start yet because the new ECR repository is empty. Be sure to click the SNS confirmation link in your email, or alerts will not be delivered.
+
+### 2. Ship code through pipeline
+
+Push a commit to `main`, or start the workflow manually from **Actions → Deploy PropertyLite to ECS → Run workflow**. The pipeline logs in with OIDC, builds the image, pushes it to ECR, and forces a new ECS deployment. Wait for a green run, then confirm:
+
+```powershell
+aws ecs describe-services --cluster training-cluster --services property-api-service --query "services[0].[runningCount,desiredCount]"
+curl http://$(terraform output -raw alb_dns_name)/health
+```
+
+Expect to see the following outputs: `2` and `2`, and `{"status":"ok","version":"2.0"}`.
+
+Fallback if the pipeline is broken: from the `propertylite` folder, run the following and then force a new deployment with `aws ecs update-service --cluster training-cluster --service property-api-service --force-new-deployment`.
+
+```powershell
+$password = aws ecr get-login-password --region us-east-1
+docker login --username AWS --password $password <account-id>.dkr.ecr.us-east-1.amazonaws.com
+docker build -t property-api .
+docker tag property-api:latest <account-id>.dkr.ecr.us-east-1.amazonaws.com/property-api:latest
+docker push <account-id>.dkr.ecr.us-east-1.amazonaws.com/property-api:latest
+```
+
+### 3. Load the data
+
+RDS is in a private subnet, so loading data needs a temporary way in. This is an operational task, and everything it creates is removed before teardown.
+
+1. Launch a temporary `t3.micro` (Amazon Linux 2023) in a **public subnet** of `training-vpc-tf`, with SSH allowed from your IP only.
+2. On the RDS security group (`property-api-rds-sg`), add a temporary inbound rule for port 3306 from the temporary instance's security group.
+3. Get the database password. This prints it to the console:
+   ```powershell
+   aws secretsmanager get-secret-value --secret-id $(terraform output -raw db_secret_arn) --query SecretString --output text
+   ```
+4. Copy ``rets_property`` table to the instance with `scp`, connect with SSH, and run:
+   ```bash
+   sudo dnf install -y mariadb105
+   mysql -h <db_endpoint> -u admin -p propertydb < rets_property.sql
+   mysql -h <db_endpoint> -u admin -p propertydb -e "CREATE INDEX idx_city ON rets_property (L_City); SELECT COUNT(*) FROM rets_property;"
+   ```
+   `terraform output db_endpoint` gives the endpoint.
+5. Check the API: `curl "http://$(terraform output -raw alb_dns_name)/properties?city=Sacramento"`
+
+## Verify
+
+```powershell
+.\verify.ps1
+```
+
+The script checks that all services are running as expected, and prints `[PASS]` or `[FAIL]` for each. Failures you can expect early on:
+
+- Data checks fail until the data is loaded.
+- Point-in-time restore (PITR) takes about 5 minutes to appear after the database is created.
+- The SNS check fails until the confirmation email link is clicked.
+
+## Teardown
+
+Run this at the end of every work session since the NAT Gateway, ALB, RDS, and Fargate tasks bill by the hour.
+
+1. **Remove everything created by hand.** Anything attached to the VPC makes `terraform destroy` fail with a dependency error.
+   - Terminate the temporary data-loading EC2 instance.
+   - Remove the temporary port 3306 rule from the RDS security group.
+   - Delete the temporary instance's security group.
+   - Delete any restored RDS instance from the backup drill:
+     ```powershell
+     aws rds delete-db-instance --db-instance-identifier property-api-db-restored --skip-final-snapshot
+     ```
+   - Delete manual snapshots you don't need (they cost storage until deleted).
+   - Empty Terraform state bucket (they also cost storage, but in real-world production you would keep it)
+2. **Destroy the environment** (about 10 minutes):
+   ```powershell
+   cd week-12
+   terraform destroy
+   ```
+   The database is deleted without a final snapshot and the ECR repository is deleted along with its images.
+3. **Confirm nothing is still billing.** Every list should be empty:
+   ```powershell
+   aws ecs list-clusters
+   aws rds describe-db-instances --query "DBInstances[].DBInstanceIdentifier"
+   aws elbv2 describe-load-balancers --query "LoadBalancers[].LoadBalancerName"
+   aws ec2 describe-nat-gateways --filter Name=state,Values=available --query "NatGateways[].NatGatewayId"
+   aws ec2 describe-addresses --query "Addresses[].PublicIp"
+   aws rds describe-db-snapshots --snapshot-type manual --query "DBSnapshots[].DBSnapshotIdentifier"
+   ```
+4. **What intentionally stays:** the GitHub OIDC provider and the budget alert.
+5. Save a screenshot of the Billing dashboard in this folder as `billing-screenshot.png`.
+
+## Rebuild from scratch
+
+Repeat Deploy steps 1 to 3. Each rebuild creates a new enrivornment, so temember to:
+
+- Confirm the SNS email again (new unconfirmed subscription).
+- Reload the data and recreate the `L_City` index (new database is empty).
+- Run the pipeline after `terraform apply` (ECR repository is new and empty). Do not push to `main` while the environment is destroyed, because the run fails.
+
+## Depth items
+
+- **Secrets management (73):** RDS creates and stores the master password in Secrets Manager (`manage_master_user_password`). ECS injects it into the container at start-up as `DB_PASSWORD`. The password never appears in the code, Terraform variables, the Terraform state, or the task definition. The task execution role can read only that one secret.
+- **Backup and restore drill (74):** Automated backups are enabled with point-in-time restore. The drill takes a manual snapshot, deletes a row, restores into a new instance, and verifies the row is back. Measured times are recorded in `backup-restore-drill.md`.
+
+## Cost
+
+Rough estimate in us-east-1, with everything running: about $0.10 to $0.15 per hour, or around $3 per day. The NAT Gateway, ALB, RDS, and two Fargate tasks are the main parts. Prices change, so check the AWS pricing pages and Cost Explorer to make sure your cost estimates are up to date.
+
+## Design decisions
+
+- **Single-AZ RDS.** Multi-AZ would roughly double the database cost. Recovery relies on automated backups and a tested snapshot restore instead of an automatic standby.
+- **Single NAT Gateway.** One NAT Gateway is a single point of failure for outbound traffic from the private subnets. Ideally we should have one per AZ if budget allows for it.
+- **1-day backup retention.** This is the free-tier limit on this account, but if you have a paid plan, it can be raised to 7 days.
+- **HTTP only.** The ALB listens on port 80. Production would add an ACM certificate and an HTTPS listener.
+- **Local fallback is not allowed.** If the database is unreachable, the API returns a 503 and does not fall back to a CSV file.
+- **`/health` skips the database.** A database outage should not make the ALB restart healthy tasks.
+
+## Troubleshooting
+
+| Symptom | Likely cause and fix |
+|---|---|
+| `CannotPullContainerError ... not found` | ECR is empty. Run the pipeline, or push the image manually, then force a new deployment. |
+| `ResourceInitializationError` when a task starts | The task cannot read the secret. Check the execution role's secret policy and the `valueFrom` ARN. |
+| `503 database unavailable` from `/properties` | The data is not loaded, or the app cannot reach MySQL. Read `aws logs tail /ecs/property-api --since 15m`. |
+| `Not authorized to perform sts:AssumeRoleWithWebIdentity` | Compare the token's real `sub` claim with the trust policy. Newer repos embed owner and repo IDs in `sub`. Print the claims in a temporary workflow step. |
+| `FreeTierRestrictionError` on RDS | Lower `backup_retention_period` to 1. |
+| `MalformedPolicyDocument: Statement IDs must be alpha-numeric` | A `Sid` contains a hyphen or underscore. Use letters and numbers only. |
+| `terraform destroy` fails with a dependency violation | A hand-made resource is still attached to the VPC or a security group. Remove it and retry. |
+| `docker login` returns 400 Bad Request | Store the token in a variable (`$password = aws ecr get-login-password ...`) instead of piping it. |
+| Docker build says `Dockerfile` not found | You are not in the `propertylite` folder. |
