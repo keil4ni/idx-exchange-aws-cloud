@@ -29,14 +29,15 @@ module "vpc" {
   single_nat_gateway = true
 }
 
-# reference ecr repo instead of hard-coding account id
-data "aws_ecr_repository" "property_api" {
-  name = "property-api"
+resource "aws_ecr_repository" "property_api" {
+  name                 = "property-api"
+  image_tag_mutability = "MUTABLE" # pipeline re-pushes the :latest tag
+  force_delete         = true      # allows `terraform destroy` to remove repo even if it holds images
 }
 
 # create ecr lifecycle policy to delete old images
 resource "aws_ecr_lifecycle_policy" "property_api" {
-    repository = data.aws_ecr_repository.property_api.name
+    repository = aws_ecr_repository.property_api.name
     
     policy = jsonencode({
         rules = [
@@ -46,7 +47,6 @@ resource "aws_ecr_lifecycle_policy" "property_api" {
             selection    = {
               tagStatus     = "any"
               countType     = "imageCountMoreThan"
-              countUnit     = "days"
               countNumber   = 3
             }
             action       = {
@@ -134,7 +134,7 @@ resource "aws_lb_target_group" "property_api" {
 
   health_check {
     path                = "/health"
-    matchers            = ["200"]
+    matcher             = "200"
     interval            = 30
     healthy_threshold   = 2
     unhealthy_threshold = 3
@@ -178,9 +178,9 @@ resource "aws_db_instance" "main" {
   multi_az                = false
 
   # automated backups (PITR)
-  backup_retention_period = 7
+  backup_retention_period = 1
 
-  skip_final_snapshot     = false
+  skip_final_snapshot     = true
   deletion_protection     = false
 }
 
@@ -229,7 +229,7 @@ resource "aws_iam_role_policy" "ecs_execution_secrets" {
         Action = [
           "secretsmanager:GetSecretValue"
         ]
-        Resource = "aws_db_instance.main.master_user_secret[0].secret_arn"
+        Resource = aws_db_instance.main.master_user_secret[0].secret_arn
       }
     ]
   })
@@ -331,6 +331,7 @@ resource "aws_iam_role" "github_deploy" {
       Action = "sts:AssumeRoleWithWebIdentity"
       Condition = {
         StringEquals = {
+          "token.actions.githubusercontent.com:aud" = "sts.amazonaws.com",
           "token.actions.githubusercontent.com:sub" = "repo:keil4ni@97659645/idx-exchange-aws-cloud@1376752692:ref:refs/heads/main"
         }
       }
@@ -354,7 +355,7 @@ resource "aws_iam_role_policy" "github_deploy" {
         Resource = "*"
       },
       {
-        Sid      = "ECRPush_OneRepo"
+        Sid      = "PushToOneRepo"
         Effect   = "Allow"
         Action   = [
           "ecr:BatchCheckLayerAvailability",
@@ -364,7 +365,7 @@ resource "aws_iam_role_policy" "github_deploy" {
           "ecr:PutImage",
           "ecr:UploadLayerPart"
         ]
-        Resource = data.aws_ecr_repository.property_api.arn
+        Resource = aws_ecr_repository.property_api.arn
       },
       {
         Sid      = "UpdateECSService"
@@ -376,4 +377,108 @@ resource "aws_iam_role_policy" "github_deploy" {
       }
     ]
   })
+}
+
+# observability: cloudwatch dashboard for ecs service and rds instance
+variable "alert_email" {
+  description = "Email address that receives alarm notifications"
+  type        = string
+  # set it in terraform.tfvars:  alert_email = "you@example.com"
+}
+
+resource "aws_sns_topic" "alerts" {
+  name = "training-alerts"
+}
+
+# Terraform creates subscription, & AWS emails confirmation link
+# it should say "Pending confirmation" until you confirm
+resource "aws_sns_topic_subscription" "email" {
+  topic_arn = aws_sns_topic.alerts.arn
+  protocol  = "email"
+  endpoint  = var.alert_email
+}
+
+resource "aws_cloudwatch_dashboard" "training" {
+  dashboard_name = "training-dashboard"
+
+  dashboard_body = jsonencode({
+    widgets = [
+      {
+        type   = "metric"
+        x      = 0
+        y      = 0
+        width  = 12
+        height = 6
+        properties = {
+          title  = "ECS CPU Utilization"
+          region = "us-east-1"
+          period = 60
+          stat   = "Average"
+          metrics = [
+            ["AWS/ECS", "CPUUtilization",
+              "ClusterName", aws_ecs_cluster.training.name,
+            "ServiceName", aws_ecs_service.property_api.name]
+          ]
+        }
+      },
+      {
+        type   = "metric"
+        x      = 12
+        y      = 0
+        width  = 12
+        height = 6
+        properties = {
+          title  = "ECS Memory Utilization"
+          region = "us-east-1"
+          period = 60
+          stat   = "Average"
+          metrics = [
+            ["AWS/ECS", "MemoryUtilization",
+              "ClusterName", aws_ecs_cluster.training.name,
+            "ServiceName", aws_ecs_service.property_api.name]
+          ]
+        }
+      },
+      {
+        # useful for DR/backup demos: shows tasks dropping out and coming back
+        type   = "metric"
+        x      = 0
+        y      = 6
+        width  = 12
+        height = 6
+        properties = {
+          title  = "Healthy tasks behind the ALB"
+          region = "us-east-1"
+          period = 60
+          stat   = "Minimum"
+          metrics = [
+            ["AWS/ApplicationELB", "HealthyHostCount",
+              "TargetGroup", aws_lb_target_group.property_api.arn_suffix,
+            "LoadBalancer", aws_lb.property_api.arn_suffix]
+          ]
+        }
+      }
+    ]
+  })
+}
+
+resource "aws_cloudwatch_metric_alarm" "high_cpu" {
+  alarm_name          = "high-cpu-property-api"
+  alarm_description   = "Average ECS CPU above 70% for 2 minutes"
+  namespace           = "AWS/ECS"
+  metric_name         = "CPUUtilization"
+  statistic           = "Average"
+  period              = 60
+  evaluation_periods  = 2
+  threshold           = 70
+  comparison_operator = "GreaterThanThreshold"
+  treat_missing_data  = "notBreaching"
+
+  dimensions = {
+    ClusterName = aws_ecs_cluster.training.name
+    ServiceName = aws_ecs_service.property_api.name
+  }
+
+  alarm_actions = [aws_sns_topic.alerts.arn]
+  ok_actions    = [aws_sns_topic.alerts.arn]
 }

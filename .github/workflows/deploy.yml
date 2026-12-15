@@ -16,7 +16,7 @@ jobs:
 
       - uses: aws-actions/configure-aws-credentials@v4
         with:
-          role-to-assume: arn:aws:iam::911008223395:role/github-actions-deploy-role
+          role-to-assume: arn:aws:iam::911008223395:role/github-deploy-role
           aws-region: us-east-1
 
       - name: Log in to ECR

@@ -8,6 +8,7 @@ week-06/walkthrough.md
 *.tfplan
 crash.log
 crash.*.log
+.terraform.lock.hcl
 
 # Terraform variable files (may contain secrets)
 *.tfvars

@@ -1,4 +1,5 @@
-import csv, os
+import os
+import pymysql
 from flask import Flask, jsonify, request
 
 '''
@@ -13,23 +14,51 @@ glossary:
 '''
 
 app = Flask(__name__)
-DATA_PATH = os.environ.get("PROPERTY_DATA_PATH", "rets_property_sample.csv")
 
-def load_properties():
-    with open(DATA_PATH, newline="") as f:
-        return list(csv.DictReader(f))
+# get columns from glossary so requests return relevant fields only
+COLUMNS = ["L_ListingID", "L_City", "L_Keyword2", "LM_Dec_3", "LM_Int2_3", "L_SystemPrice", "L_Status"]
+COLUMNS_SQL = ", ".join(COLUMNS)
+
+def get_sql_connection():
+    return pymysql.connect(
+        # env variables from tf file
+        host=os.environ["DB_HOST"],
+        user=os.environ["DB_USER"],
+        # pw is stored in AWS Secrets Manager and injected into the container by ECS
+        password=os.environ["DB_PASSWORD"],
+        database=os.environ["DB_NAME"],
+        cursorclass=pymysql.cursors.DictCursor,
+        connect_timeout=5,
+    )
+
+def run_query(sql, params=()):
+    conn = get_sql_connection()
+    try:
+        with conn.cursor() as cur:
+            cur.execute(sql, params)
+            return cur.fetchall()
+    finally:
+        conn.close()
+
+def load_properties(city=None):
+    '''
+    connects to the database and run a query to get properties
+    index by city to filter & limit in sql instead of python scanning every row
+    '''
+    if city:
+        return run_query(
+            f"SELECT {COLUMNS} FROM rets_property WHERE L_City = %s LIMIT 50",
+            (city,),
+        )
+    return run_query(f"SELECT {COLUMNS} FROM rets_property LIMIT 50")
 
 @app.route("/health")
 def health():
-    return jsonify({"status": "ok", "version": "1.1"})
+    return jsonify({"status": "ok", "version": "2.0"})
 
 @app.route("/properties")
 def list_properties():
-    city = request.args.get("city")
-    rows = load_properties()
-    if city:
-        rows = [r for r in rows if r.get("L_City", "").lower() == city.lower()]
-    return jsonify(rows[:50])
+    return jsonify(load_properties(request.args.get("city")))
 
 @app.route("/properties/<listing_id>")
 def get_property(listing_id):
