@@ -359,11 +359,12 @@ resource "aws_iam_role_policy" "github_deploy" {
         Effect   = "Allow"
         Action   = [
           "ecr:BatchCheckLayerAvailability",
-          "ecr:CompleteLayerUpload",
+          "ecr:BatchGetImage",
           "ecr:GetDownloadUrlForLayer",
           "ecr:InitiateLayerUpload",
-          "ecr:PutImage",
-          "ecr:UploadLayerPart"
+          "ecr:UploadLayerPart",
+          "ecr:CompleteLayerUpload",
+          "ecr:PutImage"
         ]
         Resource = aws_ecr_repository.property_api.arn
       },
@@ -481,4 +482,17 @@ resource "aws_cloudwatch_metric_alarm" "high_cpu" {
 
   alarm_actions = [aws_sns_topic.alerts.arn]
   ok_actions    = [aws_sns_topic.alerts.arn]
+}
+
+# helpful outputs for testing and debugging
+output "alb_dns_name" {
+  value = aws_lb.property_api.dns_name
+}
+
+output "db_endpoint" {
+  value = aws_db_instance.main.address
+}
+
+output "db_secret_arn" {
+  value = aws_db_instance.main.master_user_secret[0].secret_arn
 }

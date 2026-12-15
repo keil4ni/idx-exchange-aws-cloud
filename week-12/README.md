@@ -126,22 +126,74 @@ docker push <account-id>.dkr.ecr.us-east-1.amazonaws.com/property-api:latest
 
 ### 3. Load the data
 
-RDS is in a private subnet, so loading data needs a temporary way in. This is an operational task, and everything it creates is removed before teardown.
-
-1. Launch a temporary `t3.micro` (Amazon Linux 2023) in a **public subnet** of `training-vpc-tf`, with SSH allowed from your IP only.
-2. On the RDS security group (`property-api-rds-sg`), add a temporary inbound rule for port 3306 from the temporary instance's security group.
-3. Get the database password. This prints it to the console:
-   ```powershell
-   aws secretsmanager get-secret-value --secret-id $(terraform output -raw db_secret_arn) --query SecretString --output text
-   ```
-4. Copy ``rets_property`` table to the instance with `scp`, connect with SSH, and run:
-   ```bash
-   sudo dnf install -y mariadb105
-   mysql -h <db_endpoint> -u admin -p propertydb < rets_property.sql
-   mysql -h <db_endpoint> -u admin -p propertydb -e "CREATE INDEX idx_city ON rets_property (L_City); SELECT COUNT(*) FROM rets_property;"
-   ```
-   `terraform output db_endpoint` gives the endpoint.
-5. Check the API: `curl "http://$(terraform output -raw alb_dns_name)/properties?city=Sacramento"`
+RDS is in a private subnet, so you need a temporary EC2 instance inside the VPC to run the import. This step is manual on purpose. The instance is temporary and lives outside Terraform, which keeps `terraform destroy` simple, but it also means you must remove it before destroying (see Teardown).
+ 
+You do not need an SSH key or `scp`. You connect through **EC2 Instance Connect** (a terminal in your browser) and download the dump with a pre-signed S3 link.
+ 
+**A. Upload the dump and create a download link** (on your laptop):
+ 
+```powershell
+aws s3 cp rets_property.sql s3://idx-capstone-tfstate-<your-name>/data-load/
+aws s3 presign s3://idx-capstone-tfstate-<your-name>/data-load/rets_property.sql --expires-in 3600
+```
+ 
+Keep the long URL that the second command prints. It works for one hour.
+ 
+**B. Create a security group for the instance** (console: **EC2 → Security Groups → Create security group**):
+ 
+- Name: `db-admin-temp-sg`
+- VPC: `training-vpc-tf` (not the default VPC)
+- Inbound rule: type **SSH**, port 22, source **Custom** `18.206.107.24/29`. This is the address range EC2 Instance Connect uses in us-east-1. You can confirm it with:
+  ```powershell
+  (Invoke-RestMethod https://ip-ranges.amazonaws.com/ip-ranges.json).prefixes | Where-Object { $_.service -eq "EC2_INSTANCE_CONNECT" -and $_.region -eq "us-east-1" }
+  ```
+- Leave the default outbound rule (all traffic).
+ 
+**C. Let the instance reach the database.** Open the security group `property-api-rds-sg`, choose **Edit inbound rules → Add rule**, and set type **MySQL/Aurora** (port 3306) with the source set to the security group `db-admin-temp-sg`. Pick the group itself, not an IP address.
+ 
+**D. Launch the instance into a public subnet** (**EC2 → Launch instance**):
+ 
+1. **Name:** `db-admin-temp`
+2. **AMI:** Amazon Linux 2023
+3. **Instance type:** `t3.micro`
+4. **Key pair:** choose **Proceed without a key pair**. Instance Connect does not need one.
+5. **Network settings → Edit:**
+   - **VPC:** `training-vpc-tf` (CIDR `10.1.0.0/16`). The default is a different VPC, and an instance there cannot reach your database.
+   - **Subnet:** one named `training-vpc-tf-public-us-east-1a` or `...-1b`. To be sure it is public, check that its route table has a `0.0.0.0/0` route to an internet gateway (**VPC → Subnets → select it → Route table**).
+   - **Auto-assign public IP:** **Enable**.
+   - **Firewall:** **Select existing security group**, then choose `db-admin-temp-sg`.
+6. Leave storage and advanced settings at their defaults, then choose **Launch instance**.
+7. Wait until the instance state is **Running** and the status checks show **2/2 passed**.
+ 
+The instance needs a public subnet and a public IP so that Instance Connect can reach it and it can download the dump.
+ 
+**E. Connect.** Select the instance, choose **Connect → EC2 Instance Connect**, leave the username as `ec2-user`, and choose **Connect**. A terminal opens in your browser.
+ 
+**F. Download the dump and load it** (in that terminal). Get the endpoint with `terraform output db_endpoint`. Paste the pre-signed URL in double quotes, because it contains `&` characters:
+ 
+```bash
+sudo dnf install -y mariadb105
+curl -o dump.sql "<pre-signed-url>"
+mysql -h <db-endpoint> -u admin -p propertydb < dump.sql
+mysql -h <db-endpoint> -u admin -p propertydb -e "CREATE INDEX idx_city ON rets_property (L_City); SELECT COUNT(*) FROM rets_property;"
+```
+ 
+`mysql -p` prompts for the password. To read it, run this on your laptop (it prints the password, so do not run it while recording):
+ 
+```powershell
+aws secretsmanager get-secret-value --secret-id $(terraform output -raw db_secret_arn) --query SecretString --output text
+```
+ 
+Use the value of `password` from the JSON it prints.
+ 
+**G. Check the API:** `curl "http://$(terraform output -raw alb_dns_name)/properties?city=Sacramento"`
+ 
+**H. Clean up.** Keep the instance until the backup drill is done if you need SQL access. When you finish, in this order:
+ 
+1. Delete the dump: `aws s3 rm s3://idx-capstone-tfstate-keilani/data-load/ --recursive`
+2. Terminate the instance and wait until it shows **Terminated**.
+3. Remove the 3306 rule that references `db-admin-temp-sg` from `property-api-rds-sg`.
+4. Delete the security group `db-admin-temp-sg`.
 
 ## Verify
 
