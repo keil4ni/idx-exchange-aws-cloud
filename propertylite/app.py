@@ -47,14 +47,28 @@ def load_properties(city=None):
     '''
     if city:
         return run_query(
-            f"SELECT {COLUMNS} FROM rets_property WHERE L_City = %s LIMIT 50",
+            f"SELECT {COLUMNS_SQL} FROM rets_property WHERE L_City = %s LIMIT 50",
             (city,),
         )
-    return run_query(f"SELECT {COLUMNS} FROM rets_property LIMIT 50")
+    return run_query(f"SELECT {COLUMNS_SQL} FROM rets_property LIMIT 50")
+
+def load_property(listing_id):
+    # L_ListingID is the primary key, so this lookup is indexed automatically
+    rows = run_query(
+        f"SELECT {COLUMNS_SQL} FROM rets_property WHERE L_ListingID = %s",
+        (listing_id,),
+    )
+    return rows[0] if rows else None
+
+@app.errorhandler(pymysql.MySQLError)
+def database_error(e):
+    # if the database is unreachable, say so and log the cause
+    app.logger.error("Database error: %s", e)
+    return jsonify(error="database unavailable"), 503
 
 @app.route("/health")
 def health():
-    return jsonify({"status": "ok", "version": "2.0"})
+    return jsonify({"status": "ok", "version": "2.1"})
 
 @app.route("/properties")
 def list_properties():
@@ -62,8 +76,7 @@ def list_properties():
 
 @app.route("/properties/<listing_id>")
 def get_property(listing_id):
-    rows = load_properties()
-    match = next((r for r in rows if r.get("L_ListingID") == listing_id), None)
+    match = load_property(listing_id)
     if not match:
         return jsonify(error="not found"), 404
     return jsonify(match)
