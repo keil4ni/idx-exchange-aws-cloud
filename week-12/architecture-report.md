@@ -26,7 +26,7 @@ For the project, the following services will be consolidated:
 - Week 10 CI/CD pipeline
 - Week 11 CloudWatch dashboard & alarm
 
-However, we will also make adjustments to some of the above services to address efficiency and security concerns, as well as adjustments to the services mentioned in [Week 11's well architected review](..\week-11\well-architected-review.md):
+However, we will also make adjustments to some of the above services to address efficiency and security concerns, as well as adjustments to the services mentioned in [Week 11's well-architected review](..\week-11\well-architected-review.md):
 
 | Change # | Service | Replaced with... | Why? | Pillar alignment |
 | -------- | ------- | ---------------- | ---- | ---------------- |
@@ -38,7 +38,7 @@ However, we will also make adjustments to some of the above services to address 
 | 6 | ``load_properties()`` reads sample CSV | ``load_properties()`` queries RDS data | Pulls real data | Performance efficiency |
 | 7 | Old ECR images are kept | ECR lifecycle rule that keeps most recent image | Less storage and waste | Sustainability |
 
-To address the cost-optimization gap, ``terraform destroy`` will always be manually run when the program is not being used to avoid idle costs coming from the NAT Gateway, ALB, and RDS.
+To address the cost-optimization gap in the well-architected review, ``terraform destroy`` will always be manually run when the program is not being used to avoid idle costs coming from the NAT Gateway, ALB, and RDS.
 
 ## Final-state Diagram
 
