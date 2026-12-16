@@ -133,7 +133,15 @@ The options below are manual on purpose. You may choose one to follow. They are 
 #### Option 1: AWS CloudShell in your VPC (no EC2 instance)
  
 1. In the console (us-east-1), open **CloudShell** from the top bar, then use the **+** or **Actions** menu to choose **Create VPC environment**. Use name `db-load`, VPC `training-vpc-tf`, one of the **private** subnets (`training-vpc-tf-private-us-east-1a`), and the security group `property-api-sg`. The security group is already allowed into the database on port 3306, so you do not add any rule. Keep in mind that menu labels can differ slightly between console versions.
-2. When the shell opens, choose **Actions → Upload files** and select your SQL file.
+2. File upload is not available in VPC environments, so upload the data to your S3 bucket. On your laptop, run the following command:
+   ```powershell
+   aws s3 cp sanitized_rets_property.sql s3://idx-capstone-tfstate-<your-name>/data-load/
+   ```
+   Then, in the CloudShell terminal (it uses your console login's permissions, and reaches S3 through the NAT Gateway):
+   ```bash
+   aws s3 cp s3://idx-capstone-tfstate-keilani/data-load/sanitized_rets_property.sql .
+   ```
+   If that command hangs, the subnet has no route to the internet. Check that you chose a private subnet whose route table sends `0.0.0.0/0` to the NAT Gateway.
 3. Run the load. Take the endpoint and secret ARN from `terraform output db_endpoint` and `terraform output db_secret_arn`:
    ```bash
    sudo dnf install -y mariadb105
@@ -152,7 +160,7 @@ Use this if CloudShell VPC environments are not available to you. You connect th
  
 ```powershell
 aws s3 cp sanitized_rets_property.sql s3://idx-capstone-tfstate-<your-name>/data-load/
-aws s3 presign s3://idx-capstone-tfstate-<your-name>/data-load/rets_property.sql --expires-in 3600
+aws s3 presign s3://idx-capstone-tfstate-<your-name>/data-load/sanitized_rets_property.sql --expires-in 3600
 ```
  
 Keep the long URL that the second command prints. It works for one hour.
@@ -183,16 +191,16 @@ Keep the long URL that the second command prints. It works for one hour.
 6. Leave storage and advanced settings at their defaults, then choose **Launch instance**.
 7. Wait until the instance state is **Running** and the status checks show **2/2 passed**.
  
-The instance needs a public subnet and a public IP so that Instance Connect can reach it and it can download the dump.
+The instance needs a public subnet and a public IP so that Instance Connect can reach it and it can download the data.
  
 **E. Connect.** Select the instance, choose **Connect → EC2 Instance Connect**, leave the username as `ec2-user`, and choose **Connect**. A terminal opens in your browser.
  
-**F. Download the dump and load it** (in that terminal). Get the endpoint with `terraform output db_endpoint`. Paste the pre-signed URL in double quotes, because it contains `&` characters:
+**F. Download the data and load it** (in that terminal). Get the endpoint with `terraform output db_endpoint`. Paste the pre-signed URL in double quotes, because it contains `&` characters:
  
 ```bash
 sudo dnf install -y mariadb105
-curl -o dump.sql "<pre-signed-url>"
-mysql -h <db-endpoint> -u admin -p propertydb < dump.sql
+curl -o sanitized_rets_property.sql "<pre-signed-url>"
+mysql -h <db-endpoint> -u admin -p propertydb < sanitized_rets_property.sql
 mysql -h <db-endpoint> -u admin -p propertydb -e "CREATE INDEX idx_city ON rets_property (L_City); SELECT COUNT(*) FROM rets_property;"
 ```
  
@@ -228,6 +236,12 @@ Then add this line to `week-12/terraform.tfvars`:
 seed_snapshot_identifier = "property-api-seed"
 ```
  
+If you do not have a ``week-12/terraform.tfvars`` file, use this line:
+
+```bash
+terraform apply -var="seed_snapshot_identifier=property-api-seed"
+```
+
 Manual snapshots are kept when the database is deleted, so the snapshot survives `terraform destroy`. Take it only after the data is sanitized, loaded, and indexed. If you change the data later, take a new snapshot under a new name and update the value.
 
 ## Verify

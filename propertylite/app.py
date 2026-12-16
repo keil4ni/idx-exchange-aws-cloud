@@ -42,8 +42,8 @@ def run_query(sql, params=()):
 
 def load_properties(city=None):
     '''
-    connects to the database and run a query to get properties
-    index by city to filter & limit in sql instead of python scanning every row
+    connects to the database and runs a query to get properties
+    filter & limit in sql (using the L_City index) instead of python scanning every row
     '''
     if city:
         return run_query(

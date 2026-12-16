@@ -484,6 +484,12 @@ resource "aws_cloudwatch_metric_alarm" "high_cpu" {
   ok_actions    = [aws_sns_topic.alerts.arn]
 }
 
+variable "seed_snapshot_identifier" {
+  description = "Manual snapshot to restore the database from on a fresh build"
+  type        = string
+  default     = null
+}
+
 # helpful outputs for testing and debugging
 output "alb_dns_name" {
   value = aws_lb.property_api.dns_name
