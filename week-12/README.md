@@ -139,17 +139,21 @@ The options below are manual on purpose. You may choose one to follow. They are 
    ```
    Then, in the CloudShell terminal (it uses your console login's permissions, and reaches S3 through the NAT Gateway):
    ```bash
-   aws s3 cp s3://idx-capstone-tfstate-keilani/data-load/sanitized_rets_property.sql .
+   aws s3 cp s3://idx-capstone-tfstate-<your-name>/data-load/sanitized_rets_property.sql .
    ```
    If that command hangs, the subnet has no route to the internet. Check that you chose a private subnet whose route table sends `0.0.0.0/0` to the NAT Gateway.
 3. Run the load. Take the endpoint and secret ARN from `terraform output db_endpoint` and `terraform output db_secret_arn`:
    ```bash
    sudo dnf install -y mariadb105
+   set +H
    export MYSQL_PWD=$(aws secretsmanager get-secret-value --secret-id <secret-arn> --query SecretString --output text | python3 -c "import sys,json; print(json.load(sys.stdin)['password'])")
    mysql -h <db-endpoint> -u admin propertydb < sanitized_rets_property.sql
-   mysql -h <db-endpoint> -u admin propertydb -e "CREATE INDEX idx_city ON rets_property (L_City); SELECT COUNT(*) FROM rets_property;"
+   mysql -h <db-endpoint> -u admin propertydb -e "SHOW INDEX FROM rets_property; SELECT COUNT(*) FROM rets_property;"
    ```
    The password is read straight from Secrets Manager, so it never appears on screen.
+   - `set +H` turns off bash history expansion. The secret's name contains `!` (RDS-managed secrets are named `rds!db-...`), and without it bash fails with `event not found`. Run it first in every new CloudShell session.
+   - A dump made with `mysqldump` already contains the `idx_city` index, so `SHOW INDEX` should list it. If it does not, replace the content inside the double quotations with `CREATE INDEX idx_city ON rets_property (L_City);`. Even if the index already exists, it's okay if it fails saying `Duplicate key name`.
+
 4. Keep the environment open if you are about to run the backup drill. When you are finished, choose **Actions → Delete environment**. It holds a network interface in your VPC, so delete it before `terraform destroy`.
  
 #### Option 2: temporary EC2 instance with EC2 Instance Connect

@@ -158,6 +158,12 @@ resource "aws_db_subnet_group" "main" {
   subnet_ids = module.vpc.private_subnets
 }
 
+variable "seed_snapshot_identifier" {
+  description = "Manual snapshot to restore the database from on a fresh build"
+  type        = string
+  default     = null
+}
+
 resource "aws_db_instance" "main" {
   identifier              = "property-api-db"
   allocated_storage       = 20
@@ -182,6 +188,12 @@ resource "aws_db_instance" "main" {
 
   skip_final_snapshot     = true
   deletion_protection     = false
+
+  # snapshot_identifier = local.seed_snapshot
+
+  # lifecycle {
+  #   ignore_changes = [snapshot_identifier]
+  # }
 }
 
 # ecs cluster & task definition
@@ -482,12 +494,6 @@ resource "aws_cloudwatch_metric_alarm" "high_cpu" {
 
   alarm_actions = [aws_sns_topic.alerts.arn]
   ok_actions    = [aws_sns_topic.alerts.arn]
-}
-
-variable "seed_snapshot_identifier" {
-  description = "Manual snapshot to restore the database from on a fresh build"
-  type        = string
-  default     = null
 }
 
 # helpful outputs for testing and debugging
