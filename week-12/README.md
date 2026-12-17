@@ -179,7 +179,7 @@ Keep the long URL that the second command prints. It works for one hour.
   ```
 - Leave the default outbound rule (all traffic).
  
-**C. Let the instance reach the database.** Open the security group `property-api-rds-sg`, choose **Edit inbound rules → Add rule**, and set type **MySQL/Aurora** (port 3306) with the source set to the security group `db-admin-temp-sg`. Pick the group itself, not an IP address.
+**C. Let the instance reach the database.** Open the security group `property-rds-sg`, choose **Edit inbound rules → Add rule**, and set type **MySQL/Aurora** (port 3306) with the source set to the security group `db-admin-temp-sg`. Pick the group itself, not an IP address.
  
 **D. Launch the instance into a public subnet** (**EC2 → Launch instance**):
  
@@ -222,7 +222,7 @@ Use the value of `password` from the JSON it prints.
  
 1. Delete the data: `aws s3 rm s3://idx-capstone-tfstate-<your-name>/data-load/ --recursive`
 2. Terminate the instance and wait until it shows **Terminated**.
-3. Remove the 3306 rule that references `db-admin-temp-sg` from `property-api-rds-sg`.
+3. Remove the 3306 rule that references `db-admin-temp-sg` from `property-rds-sg`.
 4. Delete the security group `db-admin-temp-sg`.
  
 ### 4. Save the seed snapshot (once)
@@ -266,7 +266,7 @@ Run this at the end of every work session since the NAT Gateway, ALB, RDS, and F
  
 1. **Remove anything created outside Terraform.** Resources that Terraform does not know about can block `terraform destroy` with a dependency error, most often when the VPC cannot be deleted.
    - Terminate the temporary data-loading instance and wait until it shows **Terminated**. Its network interface blocks the VPC from being deleted.
-   - Remove the 3306 rule that references `db-admin-temp-sg` from `property-api-rds-sg`, then delete `db-admin-temp-sg`.
+   - Remove the 3306 rule that references `db-admin-temp-sg` from `property-rds-sg`, then delete `db-admin-temp-sg`.
    - Delete any restored RDS instance from the backup drill. It uses the project's subnet group and security group, so leaving it makes the destroy fail:
      ```powershell
      aws rds delete-db-instance --db-instance-identifier property-api-db-restored --skip-final-snapshot
@@ -333,5 +333,5 @@ Rough estimate in us-east-1, with everything running: about $0.10 to $0.15 per h
 | Docker build says `Dockerfile` not found | You are not in the `propertylite` folder. |
 | EC2 Instance Connect times out or says it cannot connect | The instance has no public IP, is in a private subnet, or the security group lacks the SSH rule for `18.206.107.24/29`. Check all three. |
 | `curl` of the pre-signed URL returns 403 | The link expired (it lasts one hour) or was pasted without quotes. Generate a new one with `aws s3 presign`. |
-| `mysql` hangs, then times out | The instance is in the wrong VPC, or `property-api-rds-sg` has no rule allowing 3306 from `db-admin-temp-sg`. |
+| `mysql` hangs, then times out | The instance is in the wrong VPC, or `property-rds-sg` has no rule allowing 3306 from `db-admin-temp-sg`. |
 | `mysql: command not found` on the instance | Run `sudo dnf install -y mariadb105`. |

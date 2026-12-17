@@ -68,7 +68,7 @@ def database_error(e):
 
 @app.route("/health")
 def health():
-    return jsonify({"status": "ok", "version": "2.1"})
+    return jsonify({"status": "ok", "version": "2.2"})
 
 @app.route("/properties")
 def list_properties():
