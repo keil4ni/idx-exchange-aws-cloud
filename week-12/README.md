@@ -38,7 +38,7 @@ flowchart TB
 
     tf["Terraform<br/>S3 backend with locking"] -.->|"defines everything"| vpc
 ```
-- Walkthrough video: (WIP)
+- Walkthrough video: [YouTube link](https://www.youtube.com/watch?v=9wr1iz164MM)
 - Depth items chosen from handbook: secrets management (73) and backup and restore drill (74)
 
 ## What gets deployed
@@ -156,7 +156,7 @@ The options below are manual on purpose. You may choose one to follow. They are 
 
 4. Keep the environment open if you are about to run the backup drill. When you are finished, choose **Actions → Delete environment**. It holds a network interface in your VPC, so delete it before `terraform destroy`.
  
-#### Option 2: temporary EC2 instance with EC2 Instance Connect
+<!-- #### Option 2: temporary EC2 instance with EC2 Instance Connect
  
 Use this if CloudShell VPC environments are not available to you. You connect through a terminal in your browser (no SSH key or `scp`) and download the data with a pre-signed S3 link.
  
@@ -205,7 +205,7 @@ The instance needs a public subnet and a public IP so that Instance Connect can 
 sudo dnf install -y mariadb105
 curl -o sanitized_rets_property.sql "<pre-signed-url>"
 mysql -h <db-endpoint> -u admin -p propertydb < sanitized_rets_property.sql
-mysql -h <db-endpoint> -u admin -p propertydb -e "CREATE INDEX idx_city ON rets_property (L_City); SELECT COUNT(*) FROM rets_property;"
+mysql -h <db-endpoint> -u admin -p propertydb -e "SHOW INDEX FROM rets_property; SELECT COUNT(*) FROM rets_property;"
 ```
  
 `mysql -p` prompts for the password. To read it, run this on your laptop (it prints the password, so do not run it while recording):
@@ -224,7 +224,7 @@ Use the value of `password` from the JSON it prints.
 2. Terminate the instance and wait until it shows **Terminated**.
 3. Remove the 3306 rule that references `db-admin-temp-sg` from `property-rds-sg`.
 4. Delete the security group `db-admin-temp-sg`.
- 
+  -->
 ### 4. Save the seed snapshot (once)
  
 After the data is loaded and the index exists, take a manual snapshot. It is the saved copy of your data that later rebuilds restore from.
